@@ -1,4 +1,4 @@
-"""Streamlit-scherm: bestand kiezen, kolom kiezen, waarden aanvinken en groeperen, splitsen."""
+"""Streamlit-scherm: bestand kiezen, kolom kiezen, waarden aanvinken en samenvoegen, splitsen."""
 
 import os
 import subprocess
@@ -106,6 +106,68 @@ def cached_values(ds: Dataset, column: str) -> list[Value] | None:
     return cache[column]
 
 
+def display(value: Value) -> str:
+    return f"({EMPTY_LABEL})" if value.value is None else value.value
+
+
+def merge(values: list[Value], merged_key: str, pick_key: str, name_key: str) -> None:
+    picked = [values[i] for i in sorted(st.session_state[pick_key])]
+    name = st.session_state[name_key].strip() or "-".join(
+        dict.fromkeys((picked[0].label, picked[-1].label))
+    )
+    for v in picked:
+        st.session_state[merged_key][v.value] = name
+    st.session_state[pick_key] = []
+    st.session_state[name_key] = ""
+
+
+def unmerge(merged_key: str, name: str) -> None:
+    merged = st.session_state[merged_key]
+    for value in [v for v, n in merged.items() if n == name]:
+        del merged[value]
+
+
+def merge_section(values: list[Value], merged_key: str) -> None:
+    """Waarden samenvoegen tot één bestand, los van de tabel."""
+    merged = st.session_state[merged_key]
+    pick_key, name_key = f"{merged_key}_pick", f"{merged_key}_name"
+    with st.container(border=True):
+        st.markdown("**Minder bestanden maken**")
+        st.caption(
+            "Elke waarde wordt een eigen bestand. Wil je waarden samen in één bestand, "
+            "kies ze hieronder en klik op Samenvoegen. Herhaal dit voor elk bestand."
+        )
+        free = [i for i, v in enumerate(values) if v.value not in merged]
+        picked = st.multiselect(
+            "Waarden die samen in één bestand komen",
+            free,
+            format_func=lambda i: display(values[i]),
+            placeholder="Kies waarden",
+            key=pick_key,
+        )
+        st.text_input(
+            "Naam van het bestand (mag leeg blijven)",
+            key=name_key,
+            placeholder="Leeg laten geeft bijvoorbeeld 2013-2016",
+        )
+        st.button(
+            "Samenvoegen",
+            on_click=merge,
+            args=(values, merged_key, pick_key, name_key),
+            disabled=not picked,
+        )
+        for name in dict.fromkeys(merged.values()):
+            members = [display(v) for v in values if merged.get(v.value) == name]
+            left, right = st.columns([3, 1], vertical_alignment="center")
+            left.markdown(f"**{name}**: {', '.join(members)}")
+            right.button(
+                "Ongedaan maken",
+                key=f"{merged_key}_undo_{name}",
+                on_click=unmerge,
+                args=(merged_key, name),
+            )
+
+
 def split_section(ds: Dataset, column: str) -> None:
     values = cached_values(ds, column)
     if values is None:
@@ -116,7 +178,6 @@ def split_section(ds: Dataset, column: str) -> None:
         return
 
     st.markdown(f"**Waarden in {column}**")
-    st.caption("Geef waarden dezelfde naam onder Bestand om ze samen in één bestand te zetten.")
     version_key = f"version_{column}"
     a, b, _ = st.columns([1, 1, 4])
     for container, label, state in ((a, "Alles aan", True), (b, "Alles uit", False)):
@@ -125,27 +186,28 @@ def split_section(ds: Dataset, column: str) -> None:
             st.session_state[version_key] = st.session_state.get(version_key, 0) + 1
     default = st.session_state.get(f"all_{column}", True)
 
+    merged_key = f"merged_{ds.workdir.name}_{column}"
+    merged: dict[str | None, str] = st.session_state.setdefault(merged_key, {})
+    labels = [merged.get(v.value, v.label) for v in values]
     table = pd.DataFrame(
         {
             "Splitsen": [default] * len(values),
-            "Waarde": [f"({EMPTY_LABEL})" if v.value is None else v.value for v in values],
+            "Waarde": [display(v) for v in values],
             "Rijen": [fmt(v.rows) for v in values],
-            "Bestand": [v.label for v in values],
+            "Komt in bestand": labels,
         }
     )
     edited = st.data_editor(
         table,
         hide_index=True,
-        disabled=["Waarde", "Rijen"],
+        disabled=["Waarde", "Rijen", "Komt in bestand"],
         width="stretch",
         key=f"values_{ds.workdir.name}_{column}_{st.session_state.get(version_key, 0)}",
     )
-    kept = [
-        (v, name)
-        for v, name, keep in zip(values, edited["Bestand"], edited["Splitsen"], strict=True)
-        if keep
-    ]
-    groups = group_by_label([v for v, _ in kept], [str(name or "") for _, name in kept])
+    merge_section(values, merged_key)
+
+    kept = [i for i, keep in enumerate(edited["Splitsen"]) if keep]
+    groups = group_by_label([values[i] for i in kept], [labels[i] for i in kept])
     rows = {v.value: v.rows for v in values}
     for name, members in groups.items():
         total = sum(rows[m] for m in members)
