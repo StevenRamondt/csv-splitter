@@ -1,6 +1,6 @@
 [project]
 name = "csv-splitter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Grote CSV-bestanden opsplitsen per waarde in een kolom."
 readme = "README.md"
 authors = [
