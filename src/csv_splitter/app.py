@@ -1,4 +1,4 @@
-"""Streamlit-scherm: bestand kiezen, kolom kiezen, waarden aanvinken, splitsen."""
+"""Streamlit-scherm: bestand kiezen, kolom kiezen, waarden aanvinken en groeperen, splitsen."""
 
 import os
 import subprocess
@@ -8,7 +8,15 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from csv_splitter.core import EMPTY_LABEL, MAX_VALUES, Dataset, ReadError, Value
+from csv_splitter.core import (
+    EMPTY_LABEL,
+    EXCEL_MAX_DATA_ROWS,
+    MAX_VALUES,
+    Dataset,
+    ReadError,
+    Value,
+    group_by_label,
+)
 from csv_splitter.dialog import choose_file
 
 
@@ -108,6 +116,7 @@ def split_section(ds: Dataset, column: str) -> None:
         return
 
     st.markdown(f"**Waarden in {column}**")
+    st.caption("Geef waarden dezelfde naam onder Bestand om ze samen in één bestand te zetten.")
     version_key = f"version_{column}"
     a, b, _ = st.columns([1, 1, 4])
     for container, label, state in ((a, "Alles aan", True), (b, "Alles uit", False)):
@@ -121,25 +130,35 @@ def split_section(ds: Dataset, column: str) -> None:
             "Splitsen": [default] * len(values),
             "Waarde": [f"({EMPTY_LABEL})" if v.value is None else v.value for v in values],
             "Rijen": [fmt(v.rows) for v in values],
-            "Opmerking": ["te groot voor Excel" if v.too_big_for_excel else "" for v in values],
+            "Bestand": [v.label for v in values],
         }
     )
     edited = st.data_editor(
         table,
         hide_index=True,
-        disabled=["Waarde", "Rijen", "Opmerking"],
+        disabled=["Waarde", "Rijen"],
         width="stretch",
         key=f"values_{ds.workdir.name}_{column}_{st.session_state.get(version_key, 0)}",
     )
-    chosen = [v.value for v, keep in zip(values, edited["Splitsen"], strict=True) if keep]
+    kept = [
+        (v, name)
+        for v, name, keep in zip(values, edited["Bestand"], edited["Splitsen"], strict=True)
+        if keep
+    ]
+    groups = group_by_label([v for v, _ in kept], [str(name or "") for _, name in kept])
+    rows = {v.value: v.rows for v in values}
+    for name, members in groups.items():
+        total = sum(rows[m] for m in members)
+        if total > EXCEL_MAX_DATA_ROWS:
+            st.warning(f"Bestand **{name}** krijgt {fmt(total)} rijen: te groot voor Excel.")
 
-    label = f"Splitsen in {len(chosen)} bestand" + ("" if len(chosen) == 1 else "en")
-    if st.button(label, type="primary", disabled=not chosen):
+    label = f"Splitsen in {len(groups)} bestand" + ("" if len(groups) == 1 else "en")
+    if st.button(label, type="primary", disabled=not groups):
         bar = st.progress(0.0, text="Bestanden schrijven...")
         try:
             outdir, written = ds.split(
                 column,
-                chosen,
+                groups,
                 lambda done, total: bar.progress(
                     done / total, text=f"{done} van {total} bestanden"
                 ),
