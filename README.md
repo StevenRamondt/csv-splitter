@@ -46,6 +46,12 @@ Je ziet `'csv-splitter' (...) was installed successfully!`. Je kunt PowerShell n
 1. Klik op Start en typ `CSV Splitter`. Klik op de app.
 2. Er opent een zwart venster en daarna de app in je browser. Laat het zwarte venster open zolang je de app gebruikt. Sluit het als je klaar bent.
 
+Of via PowerShell: open PowerShell, plak deze regel en druk op Enter. Laat het venster open zolang je de app gebruikt.
+
+```powershell
+csv-splitter
+```
+
 ## Gebruiken
 
 1. Klik op **Kies CSV-bestand**.
