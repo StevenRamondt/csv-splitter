@@ -1,0 +1,224 @@
+"""CSV inlezen in een tijdelijke DuckDB-database en per kolomwaarde opsplitsen."""
+
+import codecs
+import re
+import shutil
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import duckdb
+
+MAX_VALUES = 1000
+EXCEL_MAX_DATA_ROWS = 1_048_575  # Excel-maximum van 1.048.576 rijen min de kopregel
+WORK_PREFIX = "csv-splitter-"
+SAMPLE_BYTES = 1 << 20
+COPY_CHUNK = 1 << 22
+EMPTY_LABEL = "leeg"
+GENERATED_COLUMN = re.compile(r"column\d+")
+UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+class ReadError(Exception):
+    """Fout met een Nederlandse melding voor de gebruiker."""
+
+
+@dataclass
+class Column:
+    name: str
+    approx_distinct: int
+
+    @property
+    def splittable(self) -> bool:
+        return self.approx_distinct <= MAX_VALUES
+
+
+@dataclass
+class Value:
+    value: str | None
+    rows: int
+
+    @property
+    def too_big_for_excel(self) -> bool:
+        return self.rows > EXCEL_MAX_DATA_ROWS
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def detect_encoding(path: Path) -> str:
+    """Bepaal de codering aan de hand van de inhoud, niet de bestandsnaam."""
+    with path.open("rb") as f:
+        head = f.read(SAMPLE_BYTES)
+    if not head.strip():
+        raise ReadError("Het bestand is leeg.")
+    if head.startswith(b"PK\x03\x04") or head.startswith(b"\xd0\xcf\x11\xe0"):
+        raise ReadError(
+            "Dit is een Excel- of Numbers-bestand, geen CSV. "
+            "Open het in Excel, sla het op als CSV en kies het opnieuw."
+        )
+    if head.startswith(codecs.BOM_UTF8):
+        return "utf-8"
+    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if head[1::2].count(0) > len(head) // 4:
+        return "utf-16-le"
+    if head[0::2].count(0) > len(head) // 4:
+        return "utf-16-be"
+    if b"\x00" in head:
+        raise ReadError("Dit lijkt geen tekstbestand. Kies een CSV-bestand.")
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+    except UnicodeDecodeError:
+        return "cp1252"
+    return "utf-8"
+
+
+def transcode_to_utf8(source: Path, encoding: str, target: Path) -> None:
+    with (
+        source.open(encoding=encoding, errors="replace", newline="") as src,
+        target.open("w", encoding="utf-8", newline="") as dst,
+    ):
+        shutil.copyfileobj(src, dst, COPY_CHUNK)
+
+
+def safe_filename_part(text: str, max_len: int = 60) -> str:
+    cleaned = UNSAFE_FILENAME_CHARS.sub("_", text).strip(" .")
+    return cleaned[:max_len] or "_"
+
+
+def unique_dir(path: Path) -> Path:
+    candidate, n = path, 2
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}_{n}")
+        n += 1
+    return candidate
+
+
+def purge_stale_workdirs() -> None:
+    """Ruim tijdelijke mappen op van eerdere sessies die niet netjes zijn afgesloten."""
+    for old in Path(tempfile.gettempdir()).glob(f"{WORK_PREFIX}*"):
+        shutil.rmtree(old, ignore_errors=True)
+
+
+class Dataset:
+    """Een ingelezen CSV-bestand, opgeslagen in een tijdelijke DuckDB-database."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.workdir = Path(tempfile.mkdtemp(prefix=WORK_PREFIX))
+        try:
+            self.con = duckdb.connect(str(self.workdir / "data.duckdb"))
+            self.con.execute("SET temp_directory = ?", [str(self.workdir / "tmp")])
+            self._load()
+            self.n_rows = self.con.execute("SELECT count(*) FROM data").fetchone()[0]
+            self.columns = self._column_stats()
+        except BaseException:
+            self.close()
+            raise
+
+    def _load(self) -> None:
+        encoding = detect_encoding(self.path)
+        source = self.path
+        if encoding != "utf-8":
+            source = self._transcode(encoding)
+        try:
+            self._import(source)
+        except duckdb.InvalidInputException as e:
+            # Een UTF-8-begin kan later toch Windows-1252 blijken te zijn.
+            if encoding != "utf-8" or "unicode" not in str(e).lower():
+                raise ReadError(
+                    "Het bestand kon niet als CSV gelezen worden. Controleer of het een "
+                    "tabel is met op elke regel hetzelfde aantal kolommen."
+                ) from e
+            self._import(self._transcode("cp1252"))
+        self._drop_empty_padding_columns()
+
+    def _transcode(self, encoding: str) -> Path:
+        target = self.workdir / "invoer.csv"
+        transcode_to_utf8(self.path, encoding, target)
+        return target
+
+    def _import(self, source: Path) -> None:
+        self.con.execute(
+            "CREATE OR REPLACE TABLE data AS SELECT * FROM read_csv(?, all_varchar = true)",
+            [str(source)],
+        )
+
+    def _drop_empty_padding_columns(self) -> None:
+        names = [r[0] for r in self.con.execute("DESCRIBE data").fetchall()]
+        padding = [n for n in names if GENERATED_COLUMN.fullmatch(n)]
+        if not padding:
+            return
+        counts = self.con.execute(
+            "SELECT " + ", ".join(f"count({quote_ident(n)})" for n in padding) + " FROM data"
+        ).fetchone()
+        for name, count in zip(padding, counts, strict=True):
+            if count == 0:
+                self.con.execute(f"ALTER TABLE data DROP COLUMN {quote_ident(name)}")
+
+    def _column_stats(self) -> list[Column]:
+        names = [r[0] for r in self.con.execute("DESCRIBE data").fetchall()]
+        counts = self.con.execute(
+            "SELECT "
+            + ", ".join(f"approx_count_distinct({quote_ident(n)})" for n in names)
+            + " FROM data"
+        ).fetchone()
+        return [Column(n, c) for n, c in zip(names, counts, strict=True)]
+
+    def values(self, column: str) -> list[Value] | None:
+        """Waarden met aantal rijen; None als de kolom meer dan MAX_VALUES waarden heeft."""
+        col = quote_ident(column)
+        rows = self.con.execute(
+            f"SELECT v, n FROM (SELECT {col} AS v, count(*) AS n FROM data GROUP BY {col}) "
+            f"ORDER BY try_cast(v AS DOUBLE) NULLS LAST, v NULLS LAST "
+            f"LIMIT {MAX_VALUES + 1}"
+        ).fetchall()
+        if len(rows) > MAX_VALUES:
+            return None
+        return [Value(v, n) for v, n in rows]
+
+    def split(
+        self,
+        column: str,
+        values: list[str | None],
+        progress: Callable[[int, int], None] = lambda done, total: None,
+    ) -> tuple[Path, list[Path]]:
+        """Schrijf per waarde een CSV (UTF-8 met BOM, puntkomma) naast het origineel."""
+        outdir = unique_dir(self.path.with_name(f"{self.path.stem}_gesplitst"))
+        outdir.mkdir()
+        col = quote_ident(column)
+        written: list[Path] = []
+        used: set[str] = set()
+        for i, value in enumerate(values):
+            label = EMPTY_LABEL if value is None else value
+            stem = "_".join(safe_filename_part(p) for p in (self.path.stem, column, label))
+            name, n = stem, 2
+            while name.lower() in used:
+                name, n = f"{stem}_{n}", n + 1
+            used.add(name.lower())
+            target = outdir / f"{name}.csv"
+            part = outdir / f"{name}.part"
+            if value is None:
+                query, params = f"SELECT * FROM data WHERE {col} IS NULL", []
+            else:
+                query, params = f"SELECT * FROM data WHERE {col} = ?", [value]
+            self.con.execute(
+                f"COPY ({query}) TO ? (FORMAT csv, HEADER, DELIMITER ';')",
+                [*params, str(part)],
+            )
+            with target.open("wb") as dst, part.open("rb") as src:
+                dst.write(codecs.BOM_UTF8)
+                shutil.copyfileobj(src, dst, COPY_CHUNK)
+            part.unlink()
+            written.append(target)
+            progress(i + 1, len(values))
+        return outdir, written
+
+    def close(self) -> None:
+        con = getattr(self, "con", None)
+        if con is not None:
+            con.close()
+        shutil.rmtree(self.workdir, ignore_errors=True)

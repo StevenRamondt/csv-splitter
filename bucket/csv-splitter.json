@@ -1,0 +1,24 @@
+{
+    "version": "0.1.0",
+    "description": "Grote CSV-bestanden opsplitsen per waarde in een kolom.",
+    "homepage": "https://github.com/StevenRamondt/csv-splitter",
+    "license": "MIT",
+    "depends": "uv",
+    "url": "https://github.com/StevenRamondt/csv-splitter/archive/refs/tags/v0.1.0.zip",
+    "extract_dir": "csv-splitter-0.1.0",
+    "installer": {
+        "script": [
+            "$env:UV_TOOL_DIR = \"$dir\\tool\"",
+            "$env:UV_TOOL_BIN_DIR = \"$dir\\bin\"",
+            "uv tool install \"$dir\"",
+            "if ($LASTEXITCODE -ne 0) { throw 'Installatie van csv-splitter mislukt.' }"
+        ]
+    },
+    "bin": "bin\\csv-splitter.exe",
+    "shortcuts": [
+        [
+            "bin\\csv-splitter.exe",
+            "CSV Splitter"
+        ]
+    ]
+}
