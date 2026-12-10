@@ -35,3 +35,16 @@ def test_excel_file_shows_dutch_error(tmp_path):
 def test_missing_file_shows_error():
     at = open_via_path("/bestaat/niet.csv")
     assert "niet gevonden" in at.error[0].value
+
+
+def test_header_checkbox_reopens_file(tmp_path):
+    path = tmp_path / "data.csv"
+    shutil.copy(DATA / "zonder_kopregel.csv", path)
+    at = open_via_path(str(path))
+    assert at.checkbox[0].value is False
+    assert any("5 rijen, 3 kolommen" in m.value for m in at.markdown)
+    at.checkbox[0].check().run()
+    assert not at.exception
+    assert at.checkbox[0].value is True
+    assert any("4 rijen, 3 kolommen" in m.value for m in at.markdown)
+    at.session_state.dataset.close()

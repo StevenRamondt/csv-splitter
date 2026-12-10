@@ -120,3 +120,35 @@ def test_failed_open_cleans_up_workdir(tmp_path, monkeypatch):
 def test_safe_filename_part():
     assert safe_filename_part('a/b:c*?"<>|. ') == "a_b_c______"
     assert safe_filename_part("...") == "_"
+
+
+def test_without_header_numbers_columns_and_writes_no_header(open_copy):
+    ds = open_copy("zonder_kopregel.csv")
+    assert not ds.has_header
+    assert [c.name for c in ds.columns] == ["kolom 1", "kolom 2", "kolom 3"]
+    assert ds.n_rows == 5
+    assert ds.columns[1].examples == ["José", "Zoë", "Anna"]
+    _, written = ds.split("kolom 1", ["2023"])
+    lines = written[0].read_bytes()[3:].decode("utf-8").splitlines()
+    assert lines == ["2023;José;1", "2023;Anna;3"]
+
+
+def test_header_choice_overrides_guess(tmp_path):
+    for name, header, first_column, rows in [
+        ("zonder_kopregel.csv", True, "2023", 4),
+        ("utf8_bom_puntkomma.csv", False, "kolom 1", 6),
+    ]:
+        path = tmp_path / name
+        shutil.copy(DATA / name, path)
+        ds = Dataset(path, header=header)
+        try:
+            assert ds.has_header is header
+            assert ds.columns[0].name == first_column
+            assert ds.n_rows == rows
+        finally:
+            ds.close()
+
+
+def test_examples_skip_empty_and_duplicates(open_copy):
+    ds = open_copy("utf8_komma.csv")
+    assert ds.columns[0].examples == ["2023", "2024", "10"]

@@ -29,6 +29,13 @@ def main() -> None:
     write("lege_randen.csv", ";", "utf-8", pre="\r\n\r\n", post="\r\n\r\n")
     padded = [[""] + r + [""] for r in ROWS]
     write("lege_kolommen.csv", ";", "utf-8", padded, pre="\r\n")
+    # Alleen getallen in kolom 1 en 3: DuckDB raadt dan "geen kopregel".
+    write(
+        "zonder_kopregel.csv",
+        ";",
+        "utf-8",
+        [[r[0], r[1], r[2].replace("€ 1,50", "1")] for r in ROWS[1:]],
+    )
     (DATA / "leeg.csv").write_bytes(b"\r\n")
     wb = openpyxl.Workbook()
     for r in ROWS:

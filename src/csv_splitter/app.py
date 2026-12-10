@@ -23,7 +23,7 @@ def open_folder(path: Path) -> None:
         subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
 
-def open_dataset(raw_path: str) -> None:
+def open_dataset(raw_path: str, header: bool | None = None) -> None:
     path = Path(raw_path.strip().strip('"'))
     if not path.is_file():
         st.session_state.error = f"Bestand niet gevonden: {path}"
@@ -35,7 +35,7 @@ def open_dataset(raw_path: str) -> None:
     st.session_state.pop("result", None)
     try:
         with st.spinner("Bestand inlezen. Bij grote bestanden kan dit enkele minuten duren."):
-            st.session_state.dataset = Dataset(path)
+            st.session_state.dataset = Dataset(path, header)
     except ReadError as e:
         st.session_state.error = str(e)
     except Exception:
@@ -70,6 +70,7 @@ def choose_column(ds: Dataset) -> str | None:
     table = pd.DataFrame(
         {
             "Kolom": [c.name for c in ds.columns],
+            "Voorbeelden": [", ".join(c.examples) for c in ds.columns],
             "Aantal waarden": [
                 fmt(c.approx_distinct) if c.splittable else f"meer dan {fmt(MAX_VALUES)}"
                 for c in ds.columns
@@ -171,6 +172,14 @@ def main() -> None:
         return
     st.subheader(ds.path.name)
     st.write(f"{fmt(ds.n_rows)} rijen, {len(ds.columns)} kolommen")
+    header_key = f"header_{ds.workdir.name}"
+    st.checkbox(
+        "Eerste regel bevat kolomnamen",
+        value=ds.has_header,
+        key=header_key,
+        on_change=lambda: open_dataset(str(ds.path), st.session_state[header_key]),
+        help="Zet dit uit als de eerste regel al gegevens bevat.",
+    )
     left, right = st.columns([2, 3], gap="large")
     with left:
         column = choose_column(ds)
