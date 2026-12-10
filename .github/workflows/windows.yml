@@ -1,0 +1,59 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - run: uv run pytest -q
+
+  scoop-install:
+    runs-on: windows-latest
+    env:
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scoop installeren
+        shell: pwsh
+        run: |
+          iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
+          Join-Path (Resolve-Path ~).Path "scoop\shims" >> $env:GITHUB_PATH
+
+      - name: Manifest naar deze commit laten wijzen
+        shell: pwsh
+        run: |
+          $m = Get-Content bucket\csv-splitter.json -Raw | ConvertFrom-Json
+          $m.url = "https://github.com/${{ github.repository }}/archive/$env:SHA.zip"
+          $m.extract_dir = "csv-splitter-$env:SHA"
+          $m | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP\csv-splitter.json"
+
+      - name: Installeren via Scoop
+        shell: pwsh
+        run: scoop install "$env:RUNNER_TEMP\csv-splitter.json"
+
+      - name: App starten en controleren
+        shell: pwsh
+        env:
+          CSV_SPLITTER_PORT: "8765"
+          CSV_SPLITTER_NO_BROWSER: "1"
+        run: |
+          csv-splitter --version
+          Start-Process csv-splitter
+          foreach ($i in 1..60) {
+            try {
+              if ((Invoke-WebRequest http://localhost:8765/_stcore/health -UseBasicParsing).Content -eq "ok") {
+                Write-Host "App draait"; exit 0
+              }
+            } catch {}
+            Start-Sleep 2
+          }
+          throw "App startte niet"

@@ -1,0 +1,34 @@
+[project]
+name = "csv-splitter"
+version = "0.1.0"
+description = "Grote CSV-bestanden opsplitsen per waarde in een kolom."
+readme = "README.md"
+authors = [
+    { name = "StevenRamondt", email = "StevenRamondt@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.1",
+    "pandas>=3.1.2",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+csv-splitter = "csv_splitter:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "openpyxl>=3.1.5",
+    "playwright>=1.65.3",
+    "pytest>=9.2.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "N"]
