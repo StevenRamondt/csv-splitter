@@ -4,11 +4,33 @@ Splitst een CSV-bestand dat te groot is voor Excel in losse bestanden, één per
 
 ## Installeren (Windows)
 
-Je hebt [Scoop](https://scoop.sh) nodig. Typ daarna in PowerShell:
+Open PowerShell (gewoon, niet als administrator) en voer deze stappen één voor één uit.
+
+1. Sta scripts toe voor je eigen account (eenmalig):
+
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+```
+
+2. Installeer [Scoop](https://scoop.sh) (sla over als je Scoop al hebt):
+
+```powershell
+Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+```
+
+3. Installeer Git (sla over als je Git al hebt):
+
+```powershell
+scoop install git
+```
+
+4. Voeg de bron van CSV Splitter toe:
 
 ```powershell
 scoop bucket add csv-splitter https://github.com/StevenRamondt/csv-splitter
 ```
+
+5. Installeer CSV Splitter:
 
 ```powershell
 scoop install csv-splitter
