@@ -152,3 +152,22 @@ def test_header_choice_overrides_guess(tmp_path):
 def test_examples_skip_empty_and_duplicates(open_copy):
     ds = open_copy("utf8_komma.csv")
     assert ds.columns[0].examples == ["2023", "2024", "10"]
+
+
+def test_double_quoted_values_are_unquoted(open_copy):
+    ds = open_copy("dubbel_aanhalingstekens.csv")
+    assert [c.name for c in ds.columns] == ["peiljaar", "naam", "bedrag"]
+    assert [v.value for v in ds.values("peiljaar")] == ["10", "2023", "2024", None]
+    _, written = ds.split("peiljaar", ["2023"])
+    lines = written[0].read_bytes()[3:].decode("utf-8").splitlines()
+    assert lines == ["peiljaar;naam;bedrag", "2023;José;1", "2023;Anna;3"]
+
+
+def test_quotes_kept_when_not_every_value_is_quoted(tmp_path):
+    path = tmp_path / "gemengd.csv"
+    path.write_text('code;naam\n"""A""";x\nB;y\n', encoding="utf-8")
+    ds = Dataset(path)
+    try:
+        assert [v.value for v in ds.values("code")] == ['"A"', "B"]
+    finally:
+        ds.close()

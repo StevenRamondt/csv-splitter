@@ -51,6 +51,10 @@ def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def is_quoted(text: str) -> bool:
+    return len(text) >= 2 and text.startswith('"') and text.endswith('"')
+
+
 def detect_encoding(path: Path) -> str:
     """Bepaal de codering aan de hand van de inhoud, niet de bestandsnaam."""
     with path.open("rb") as f:
@@ -141,8 +145,11 @@ class Dataset:
             self._import(self._transcode("cp1252"))
         self._drop_empty_padding_columns()
         self.has_header = not all(GENERATED_COLUMN.fullmatch(n) for n in self._names())
-        if not self.has_header:
+        if self.has_header:
+            self._unquote_names()
+        else:
             self._number_columns()
+        self._unquote_values()
 
     def _transcode(self, encoding: str) -> Path:
         target = self.workdir / "invoer.csv"
@@ -180,6 +187,34 @@ class Dataset:
                 f"ALTER TABLE data RENAME COLUMN {quote_ident(name)} TO "
                 f"{quote_ident(f'kolom {number}')}"
             )
+
+    def _unquote_names(self) -> None:
+        for name in self._names():
+            if is_quoted(name):
+                self.con.execute(
+                    f"ALTER TABLE data RENAME COLUMN {quote_ident(name)} TO "
+                    f"{quote_ident(name[1:-1])}"
+                )
+
+    def _unquote_values(self) -> None:
+        """Haal aanhalingstekens weg uit kolommen waarin elke waarde tussen "..." staat.
+
+        Sommige exports zetten waarden dubbel tussen aanhalingstekens. Na het inlezen
+        blijft dan "Totaal" over in plaats van Totaal.
+        """
+        names = self._names()
+        checks = self.con.execute(
+            "SELECT "
+            + ", ".join(f"bool_and({quote_ident(n)} LIKE '\"%\"')" for n in names)
+            + " FROM data"
+        ).fetchone()
+        if not any(checks):
+            return
+        columns = [
+            f"nullif({quote_ident(n)}[2:-2], '') AS {quote_ident(n)}" if strip else quote_ident(n)
+            for n, strip in zip(names, checks, strict=True)
+        ]
+        self.con.execute(f"CREATE OR REPLACE TABLE data AS SELECT {', '.join(columns)} FROM data")
 
     def _column_stats(self) -> list[Column]:
         names = self._names()

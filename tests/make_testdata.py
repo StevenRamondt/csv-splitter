@@ -36,6 +36,14 @@ def main() -> None:
         "utf-8",
         [[r[0], r[1], r[2].replace("€ 1,50", "1")] for r in ROWS[1:]],
     )
+    # Waarden dubbel tussen aanhalingstekens, getallen niet.
+    quoted = [[f'"""{c}"""' if i != 2 else c for i, c in enumerate(r)] for r in ROWS]
+    write(
+        "dubbel_aanhalingstekens.csv",
+        ",",
+        "utf-8",
+        [[c.replace("€ 1,50", "1") for c in r] for r in quoted],
+    )
     (DATA / "leeg.csv").write_bytes(b"\r\n")
     wb = openpyxl.Workbook()
     for r in ROWS:
