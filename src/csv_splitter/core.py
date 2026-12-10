@@ -16,7 +16,9 @@ WORK_PREFIX = "csv-splitter-"
 SAMPLE_BYTES = 1 << 20
 COPY_CHUNK = 1 << 22
 EMPTY_LABEL = "leeg"
-GENERATED_COLUMN = re.compile(r"column\d+")
+EXAMPLE_ROWS = 1000
+EXAMPLES_PER_COLUMN = 3
+GENERATED_COLUMN = re.compile(r"column(\d+)")
 UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -28,6 +30,7 @@ class ReadError(Exception):
 class Column:
     name: str
     approx_distinct: int
+    examples: list[str]
 
     @property
     def splittable(self) -> bool:
@@ -40,12 +43,24 @@ class Value:
     rows: int
 
     @property
-    def too_big_for_excel(self) -> bool:
-        return self.rows > EXCEL_MAX_DATA_ROWS
+    def label(self) -> str:
+        return EMPTY_LABEL if self.value is None else self.value
+
+
+def group_by_label(values: list[Value], labels: list[str]) -> dict[str, list[str | None]]:
+    """Waarden met dezelfde bestandsnaam komen samen; een lege naam valt terug op de waarde."""
+    groups: dict[str, list[str | None]] = {}
+    for value, label in zip(values, labels, strict=True):
+        groups.setdefault(label.strip() or value.label, []).append(value.value)
+    return groups
 
 
 def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+def is_quoted(text: str) -> bool:
+    return len(text) >= 2 and text.startswith('"') and text.endswith('"')
 
 
 def detect_encoding(path: Path) -> str:
@@ -106,8 +121,10 @@ def purge_stale_workdirs() -> None:
 class Dataset:
     """Een ingelezen CSV-bestand, opgeslagen in een tijdelijke DuckDB-database."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, header: bool | None = None):
+        """header=None laat DuckDB raden of de eerste regel kolomnamen bevat."""
         self.path = path
+        self.header = header
         self.workdir = Path(tempfile.mkdtemp(prefix=WORK_PREFIX))
         try:
             self.con = duckdb.connect(str(self.workdir / "data.duckdb"))
@@ -135,6 +152,12 @@ class Dataset:
                 ) from e
             self._import(self._transcode("cp1252"))
         self._drop_empty_padding_columns()
+        self.has_header = not all(GENERATED_COLUMN.fullmatch(n) for n in self._names())
+        if self.has_header:
+            self._unquote_names()
+        else:
+            self._number_columns()
+        self._unquote_values()
 
     def _transcode(self, encoding: str) -> Path:
         target = self.workdir / "invoer.csv"
@@ -142,13 +165,18 @@ class Dataset:
         return target
 
     def _import(self, source: Path) -> None:
+        header = "" if self.header is None else f", header = {str(self.header).lower()}"
         self.con.execute(
-            "CREATE OR REPLACE TABLE data AS SELECT * FROM read_csv(?, all_varchar = true)",
+            "CREATE OR REPLACE TABLE data AS "
+            f"SELECT * FROM read_csv(?, all_varchar = true{header})",
             [str(source)],
         )
 
+    def _names(self) -> list[str]:
+        return [r[0] for r in self.con.execute("DESCRIBE data").fetchall()]
+
     def _drop_empty_padding_columns(self) -> None:
-        names = [r[0] for r in self.con.execute("DESCRIBE data").fetchall()]
+        names = self._names()
         padding = [n for n in names if GENERATED_COLUMN.fullmatch(n)]
         if not padding:
             return
@@ -159,14 +187,56 @@ class Dataset:
             if count == 0:
                 self.con.execute(f"ALTER TABLE data DROP COLUMN {quote_ident(name)}")
 
+    def _number_columns(self) -> None:
+        """Zonder kopregel: column00, column01 wordt kolom 1, kolom 2 (positie in het bestand)."""
+        for name in self._names():
+            number = int(GENERATED_COLUMN.fullmatch(name).group(1)) + 1
+            self.con.execute(
+                f"ALTER TABLE data RENAME COLUMN {quote_ident(name)} TO "
+                f"{quote_ident(f'kolom {number}')}"
+            )
+
+    def _unquote_names(self) -> None:
+        for name in self._names():
+            if is_quoted(name):
+                self.con.execute(
+                    f"ALTER TABLE data RENAME COLUMN {quote_ident(name)} TO "
+                    f"{quote_ident(name[1:-1])}"
+                )
+
+    def _unquote_values(self) -> None:
+        """Haal aanhalingstekens weg uit kolommen waarin elke waarde tussen "..." staat.
+
+        Sommige exports zetten waarden dubbel tussen aanhalingstekens. Na het inlezen
+        blijft dan "Totaal" over in plaats van Totaal.
+        """
+        names = self._names()
+        checks = self.con.execute(
+            "SELECT "
+            + ", ".join(f"bool_and({quote_ident(n)} LIKE '\"%\"')" for n in names)
+            + " FROM data"
+        ).fetchone()
+        if not any(checks):
+            return
+        columns = [
+            f"nullif({quote_ident(n)}[2:-2], '') AS {quote_ident(n)}" if strip else quote_ident(n)
+            for n, strip in zip(names, checks, strict=True)
+        ]
+        self.con.execute(f"CREATE OR REPLACE TABLE data AS SELECT {', '.join(columns)} FROM data")
+
     def _column_stats(self) -> list[Column]:
-        names = [r[0] for r in self.con.execute("DESCRIBE data").fetchall()]
+        names = self._names()
         counts = self.con.execute(
             "SELECT "
             + ", ".join(f"approx_count_distinct({quote_ident(n)})" for n in names)
             + " FROM data"
         ).fetchone()
-        return [Column(n, c) for n, c in zip(names, counts, strict=True)]
+        sample = self.con.execute(f"SELECT * FROM data LIMIT {EXAMPLE_ROWS}").fetchall()
+        examples = [
+            list(dict.fromkeys(v for v in col if v is not None))[:EXAMPLES_PER_COLUMN]
+            for col in zip(*sample, strict=True)
+        ] or [[] for _ in names]
+        return [Column(*c) for c in zip(names, counts, examples, strict=True)]
 
     def values(self, column: str) -> list[Value] | None:
         """Waarden met aantal rijen; None als de kolom meer dan MAX_VALUES waarden heeft."""
@@ -183,17 +253,21 @@ class Dataset:
     def split(
         self,
         column: str,
-        values: list[str | None],
+        groups: dict[str, list[str | None]],
         progress: Callable[[int, int], None] = lambda done, total: None,
     ) -> tuple[Path, list[Path]]:
-        """Schrijf per waarde een CSV (UTF-8 met BOM, puntkomma) naast het origineel."""
+        """Schrijf per groep een CSV (UTF-8 met BOM, puntkomma) naast het origineel.
+
+        groups koppelt een naam voor het bestand aan de waarden die erin komen.
+        Zonder kopregel in de invoer krijgt de uitvoer ook geen kopregel.
+        """
         outdir = unique_dir(self.path.with_name(f"{self.path.stem}_gesplitst"))
         outdir.mkdir()
         col = quote_ident(column)
+        header = str(self.has_header).lower()
         written: list[Path] = []
         used: set[str] = set()
-        for i, value in enumerate(values):
-            label = EMPTY_LABEL if value is None else value
+        for i, (label, values) in enumerate(groups.items()):
             stem = "_".join(safe_filename_part(p) for p in (self.path.stem, column, label))
             name, n = stem, 2
             while name.lower() in used:
@@ -201,12 +275,13 @@ class Dataset:
             used.add(name.lower())
             target = outdir / f"{name}.csv"
             part = outdir / f"{name}.part"
-            if value is None:
-                query, params = f"SELECT * FROM data WHERE {col} IS NULL", []
-            else:
-                query, params = f"SELECT * FROM data WHERE {col} = ?", [value]
+            params = [v for v in values if v is not None]
+            conditions = [f"{col} IN ({', '.join('?' * len(params))})"] if params else []
+            if None in values:
+                conditions.append(f"{col} IS NULL")
+            query = f"SELECT * FROM data WHERE {' OR '.join(conditions)}"
             self.con.execute(
-                f"COPY ({query}) TO ? (FORMAT csv, HEADER, DELIMITER ';')",
+                f"COPY ({query}) TO ? (FORMAT csv, HEADER {header}, DELIMITER ';')",
                 [*params, str(part)],
             )
             with target.open("wb") as dst, part.open("rb") as src:
@@ -214,7 +289,7 @@ class Dataset:
                 shutil.copyfileobj(src, dst, COPY_CHUNK)
             part.unlink()
             written.append(target)
-            progress(i + 1, len(values))
+            progress(i + 1, len(groups))
         return outdir, written
 
     def close(self) -> None:
